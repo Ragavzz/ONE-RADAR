@@ -1,0 +1,103 @@
+services:
+  api:
+    build:
+      context: .
+      target: api
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-tidy}:${POSTGRES_PASSWORD:-tidy-local-password}@db:5432/${POSTGRES_DB:-tidy_files}
+      PORT: 3001
+      NVIDIA_API_KEY: ${NVIDIA_API_KEY:-}
+      NVIDIA_MODEL: ${NVIDIA_MODEL:-openai/gpt-oss-120b}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-120b}
+      EXCHANGE_RATE_API_KEY: ${EXCHANGE_RATE_API_KEY:-}
+      # Reevol (supplier / buyer intelligence) — backend only, never sent to the browser.
+      REEVOL_API_KEY: ${REEVOL_API_KEY:-}
+      # UN Comtrade subscription keys (backend only — never sent to the browser).
+      UN_COMTRADE_API_KEY: ${UN_COMTRADE_API_KEY:-}
+      COMTRADE_PRIMARY_API_KEY: ${COMTRADE_PRIMARY_API_KEY:-}
+      COMTRADE_SECONDARY_API_KEY: ${COMTRADE_SECONDARY_API_KEY:-}
+      COMTRADE_KEY_MODE: ${COMTRADE_KEY_MODE:-fallback}
+      COMTRADE_TIMEOUT_SECONDS: ${COMTRADE_TIMEOUT_SECONDS:-30}
+      COMTRADE_MAX_RECORDS: ${COMTRADE_MAX_RECORDS:-2500}
+      COMTRADE_MAX_RETRIES: ${COMTRADE_MAX_RETRIES:-2}
+      COMTRADE_MIN_REQUEST_INTERVAL: ${COMTRADE_MIN_REQUEST_INTERVAL:-0.5}
+      COMTRADE_CACHE_TTL_SECONDS: ${COMTRADE_CACHE_TTL_SECONDS:-3600}
+      COMTRADE_MAX_PERIODS_PER_SYNC: ${COMTRADE_MAX_PERIODS_PER_SYNC:-12}
+      COMTRADE_SECONDARY_ON_RATE_LIMIT: ${COMTRADE_SECONDARY_ON_RATE_LIMIT:-false}
+      # Real email SMTP configuration (Gmail, Outlook, SendGrid, Brevo, AWS SES)
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_TLS: ${SMTP_TLS:-true}
+    ports:
+      - "127.0.0.1:3015:3001"
+    volumes:
+      - ./backend:/api
+      - ./.env:/api/.env:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3001/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    depends_on:
+      db:
+        condition: service_healthy
+
+  app:
+    build:
+      context: .
+      target: app
+    ports:
+      - "127.0.0.1:3014:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      API_PROXY_TARGET: http://api:3001
+    volumes:
+      - ./frontend:/app
+      - app_node_modules:/app/node_modules
+
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-tidy_files}
+      POSTGRES_USER: ${POSTGRES_USER:-tidy}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tidy-local-password}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-tidy} -d ${POSTGRES_DB:-tidy_files}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # --- production reverse proxy (nginx) -------------------------------------
+  # Terminates TLS, enforces security headers, proxies /api + /health to the
+  # FastAPI container, and serves the static app from public/. HTTP is
+  # redirected to HTTPS. Mount your certificate material into ./nginx/ssl.
+  proxy:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:80:80"
+      - "127.0.0.1:443:443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./frontend/public:/app/public:ro
+      - ./nginx/ssl:/etc/nginx/ssl:ro
+    environment:
+      # Set to a real hostname to issue a Let's Encrypt cert via your CA of
+      # choice; the config above uses placeholder cert paths until then.
+      - ONE_RADAR_DOMAIN=${ONE_RADAR_DOMAIN:-localhost}
+
+volumes:
+  app_node_modules:
+  postgres_data:

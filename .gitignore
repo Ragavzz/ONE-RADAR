@@ -1,0 +1,95 @@
+# ==============================================================================
+# Git Ignore Configuration — One Radar (Production & CI/CD)
+# ==============================================================================
+
+# --- Secrets & Environment Files (CRITICAL: Never commit to Git) ---
+*.env
+.env.*
+.dev.vars
+*.local
+!.env.example
+!.env.production.example
+
+# --- Docker & Local Deploy Artifacts ---
+docker-compose.override.yml
+docker-compose.local.yml
+deploy/.env
+deploy/.env.*
+!deploy/.env.example
+
+# --- SSL Certificates & Private Keys ---
+*.pem
+*.key
+*.crt
+*.csr
+*.pfx
+nginx/ssl/
+deploy/nginx/ssl/
+
+# --- Logs & Runtime Dumps ---
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+*.pid
+*.seed
+
+# --- Python & Backend Caches ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.venv/
+ENV/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# --- Node / Frontend Artifacts ---
+node_modules/
+**/node_modules/
+dist/
+dist-ssr/
+.output/
+.tanstack/
+.nitro/
+.vite/
+.eslintcache
+.wrangler/
+
+# --- Jenkins & CI/CD Build Dumps ---
+.jenkins/
+*.retry
+
+# --- Database Dumps & Local Data Storage ---
+postgres_data/
+*.sql.gz
+*.dump
+*.tar.gz
+
+# --- OS & Editor Specific Files ---
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.sublime-project
+*.sublime-workspace
+*.sw?
+
+# --- Local Utilities, Scratch Scripts & QA Artifacts ---
+powershell.exe
+scratch/
+reports/

@@ -1,0 +1,206 @@
+# ==============================================================================
+# One Radar — Production Multi-Container Orchestration (Proxmox VM)
+# Traffic Flow: Cloudflare (HTTPS) -> cloudflared -> Caddy (:80) -> Nginx (:8080) -> (Frontend & Backend)
+# Zero public ports exposed on the host VM
+# ==============================================================================
+
+services:
+  # ── 1. Cloudflare Tunnel Daemon (Ingress) ──────────────────────────────────
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: oneradar_tunnel
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?CLOUDFLARE_TUNNEL_TOKEN is required in .env}
+    networks:
+      - tunnel_net
+    depends_on:
+      caddy:
+        condition: service_healthy
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ── 2. Caddy Edge Proxy (Port 80 Internal Gateway) ────────────────────────
+  caddy:
+    image: caddy:2.9-alpine
+    container_name: oneradar_caddy
+    restart: unless-stopped
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - tunnel_net
+      - frontend_net
+    expose:
+      - "80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:80/caddy-health > /dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    depends_on:
+      nginx:
+        condition: service_healthy
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ── 3. Hardened Nginx Reverse Proxy (Main Router & Security Layer) ─────────
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: oneradar_nginx
+    restart: unless-stopped
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      - frontend_net
+      - backend_net
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD-SHELL", "nginx -t || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    depends_on:
+      frontend:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ── 4. Frontend SPA Service (Static Nginx Web Server) ──────────────────────
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+    image: ${FRONTEND_IMAGE:-oneradar-frontend:latest}
+    container_name: oneradar_frontend
+    restart: unless-stopped
+    networks:
+      - frontend_net
+    expose:
+      - "80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:80/healthz > /dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ── 5. Backend API Service (FastAPI / Uvicorn Modular Monolith) ────────────
+  backend:
+    build:
+      context: ..
+      dockerfile: backend/Dockerfile
+    image: ${BACKEND_IMAGE:-oneradar-backend:latest}
+    container_name: oneradar_backend
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-one_radar_admin}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-one_radar_prod}
+      PORT: 3001
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+      RATE_LIMIT_READS_PER_MIN: ${RATE_LIMIT_READS_PER_MIN:-600}
+      RATE_LIMIT_WRITES_PER_MIN: ${RATE_LIMIT_WRITES_PER_MIN:-120}
+      RATE_LIMIT_AUTH_PER_MIN: ${RATE_LIMIT_AUTH_PER_MIN:-30}
+      RATE_LIMIT_BURST: ${RATE_LIMIT_BURST:-100}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-120b}
+      NVIDIA_API_KEY: ${NVIDIA_API_KEY:-}
+      NVIDIA_MODEL: ${NVIDIA_MODEL:-openai/gpt-oss-120b}
+      EXCHANGE_RATE_API_KEY: ${EXCHANGE_RATE_API_KEY:-}
+      REEVOL_API_KEY: ${REEVOL_API_KEY:-}
+      UN_COMTRADE_API_KEY: ${UN_COMTRADE_API_KEY:-}
+      COMTRADE_PRIMARY_API_KEY: ${COMTRADE_PRIMARY_API_KEY:-}
+      COMTRADE_SECONDARY_API_KEY: ${COMTRADE_SECONDARY_API_KEY:-}
+      COMTRADE_KEY_MODE: ${COMTRADE_KEY_MODE:-fallback}
+      COMTRADE_SECONDARY_ON_RATE_LIMIT: ${COMTRADE_SECONDARY_ON_RATE_LIMIT:-false}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_TLS: ${SMTP_TLS:-true}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+    networks:
+      - backend_net
+    expose:
+      - "3001"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3001/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    depends_on:
+      db:
+        condition: service_healthy
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ── 6. Relational & Document Database (PostgreSQL 17) ─────────────────────
+  db:
+    image: postgres:17-alpine
+    container_name: oneradar_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-one_radar_prod}
+      POSTGRES_USER: ${POSTGRES_USER:-one_radar_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./db-init/00-init-user.sh:/docker-entrypoint-initdb.d/00-init-user.sh:ro
+    networks:
+      - backend_net
+    expose:
+      - "5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-one_radar_admin} -d ${POSTGRES_DB:-one_radar_prod}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+# ── Isolated Internal Networks (No host port binding) ────────────────────────
+networks:
+  tunnel_net:
+    driver: bridge
+  frontend_net:
+    driver: bridge
+    internal: true
+  backend_net:
+    driver: bridge
+
+# ── Persistent Storage Volumes ────────────────────────────────────────────────
+volumes:
+  postgres_data:
+    driver: local
+  caddy_data:
+    driver: local
+  caddy_config:
+    driver: local
+

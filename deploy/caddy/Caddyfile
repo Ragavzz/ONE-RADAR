@@ -1,0 +1,28 @@
+# ==============================================================================
+# One Radar — Caddyfile (Internal Edge Gateway)
+# Receives traffic from cloudflared on port 80 and proxies to Nginx
+# ==============================================================================
+
+{
+    admin off
+    auto_https off
+}
+
+:80 {
+    # Native health check endpoint (tested by docker-compose healthcheck)
+    respond /caddy-health "OK" 200
+
+    # Reverse proxy to the main hardened Nginx service
+    reverse_proxy nginx:8080 {
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+
+    log {
+        output stdout
+        format json
+    }
+}
+
